@@ -1,0 +1,16 @@
+# Python caches
+__pycache__/
+*.py[cod]
+.pytest_cache/
+
+# Nix
+result
+result-*
+
+# Local secrets and state
+.env
+*.db
+*.sqlite3
+
+# Session scratch
+.agent-workspace/
