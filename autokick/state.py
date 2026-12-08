@@ -132,6 +132,14 @@ class StateStore:
         return cursor.rowcount > 0
 
     def record_activity(self, guild_id: int, user_id: int, now: datetime) -> None:
+        """Record observed activity without ever moving the timestamp backwards.
+
+        A late observation that carries an older timestamp is ignored so a
+        delayed event cannot shrink the inactivity window.
+        """
+        existing = self.get_last_activity(guild_id, user_id)
+        if existing is not None and now <= existing:
+            return
         self._conn.execute(
             """
             INSERT INTO activity (guild_id, user_id, last_activity_at)
@@ -173,21 +181,32 @@ class StateStore:
         )
         self._conn.commit()
 
-    def ensure_membership(self, guild_id: int, user_id: int, joined_at: datetime) -> None:
-        """Record a membership instance when none is known for the member.
+    def ensure_membership(self, guild_id: int, user_id: int, joined_at: datetime | None) -> None:
+        """Record a membership instance and update it when Discord reports a new one.
 
-        Activity older than the membership start belongs to an earlier
-        membership and no longer counts.
+        A different valid ``joined_at`` means the membership started over
+        (for example a rejoin while the gateway was disconnected, so no
+        membership events arrived): activity from before the new join time no
+        longer counts, while activity at or after it is kept.
+
+        A missing ``joined_at`` is never invented; the conservative session
+        floor already covers members whose join time is unknown.
         """
+        if joined_at is None:
+            return
+        joined_text = _iso(joined_at)
         row = self._conn.execute(
             "SELECT joined_at FROM membership WHERE guild_id = ? AND user_id = ?",
             (guild_id, user_id),
         ).fetchone()
-        if row is not None:
+        if row is not None and _parse(row["joined_at"]) == joined_at:
             return
-        joined_text = _iso(joined_at)
         self._conn.execute(
-            "INSERT INTO membership (guild_id, user_id, joined_at) VALUES (?, ?, ?)",
+            """
+            INSERT INTO membership (guild_id, user_id, joined_at)
+            VALUES (?, ?, ?)
+            ON CONFLICT(guild_id, user_id) DO UPDATE SET joined_at = excluded.joined_at
+            """,
             (guild_id, user_id, joined_text),
         )
         self._conn.execute(

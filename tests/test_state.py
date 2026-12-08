@@ -97,14 +97,50 @@ def test_leave_deletes_membership_and_activity():
     assert store.get_last_activity(1, 5) is None
 
 
-def test_ensure_membership_inserts_once_and_keeps_later_activity():
+def test_ensure_membership_is_a_noop_when_the_join_time_is_unchanged():
     store = make_store()
     store.record_activity(1, 5, T0 + 2 * DAY)
     store.ensure_membership(1, 5, T0 + DAY)
     assert store.get_membership_started(1, 5) == T0 + DAY
     assert store.get_last_activity(1, 5) == T0 + 2 * DAY
-    store.ensure_membership(1, 5, T0 + 5 * DAY)
+    store.ensure_membership(1, 5, T0 + DAY)
     assert store.get_membership_started(1, 5) == T0 + DAY
+    assert store.get_last_activity(1, 5) == T0 + 2 * DAY
+
+
+def test_rejoin_while_disconnected_moves_the_join_and_drops_only_older_activity():
+    store = make_store()
+    store.ensure_membership(1, 5, T0)
+    store.record_activity(1, 5, T0 + DAY)
+    # The member leaves and rejoins while the gateway is disconnected, so no
+    # membership events arrive; Discord later reports the new join time.
+    store.ensure_membership(1, 5, T0 + 2 * DAY)
+    assert store.get_membership_started(1, 5) == T0 + 2 * DAY
+    # Activity from the earlier membership no longer counts.
+    assert store.get_last_activity(1, 5) is None
+    # Activity at or after the new join time is preserved.
+    store.record_activity(1, 5, T0 + 2 * DAY)
+    store.record_activity(1, 5, T0 + 3 * DAY)
+    store.ensure_membership(1, 5, T0 + 2 * DAY)
+    assert store.get_membership_started(1, 5) == T0 + 2 * DAY
+    assert store.get_last_activity(1, 5) == T0 + 3 * DAY
+
+
+def test_ensure_membership_without_a_join_time_writes_nothing():
+    store = make_store()
+    store.record_activity(1, 5, T0)
+    store.ensure_membership(1, 5, None)
+    assert store.get_membership_started(1, 5) is None
+    assert store.get_last_activity(1, 5) == T0
+
+
+def test_late_activity_never_moves_the_recorded_time_backwards():
+    store = make_store()
+    store.record_activity(1, 5, T0 + DAY)
+    store.record_activity(1, 5, T0)
+    assert store.get_last_activity(1, 5) == T0 + DAY
+    store.record_activity(1, 5, T0 + 2 * DAY)
+    assert store.get_last_activity(1, 5) == T0 + 2 * DAY
 
 
 def test_ensure_membership_drops_activity_from_earlier_membership():

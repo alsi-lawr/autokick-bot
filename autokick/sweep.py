@@ -33,7 +33,17 @@ def is_exempt(member, guild) -> bool:
 
 
 def can_kick(bot_member, member) -> bool:
-    return bot_member.top_role.position > member.top_role.position
+    """True when the bot outranks the member in the role hierarchy.
+
+    The library Role objects are compared as well as their positions: roles
+    sitting at tied positions must not kick each other and a top role never
+    kicks its own holder.
+    """
+    bot_top = bot_member.top_role
+    member_top = member.top_role
+    if bot_top.id == member_top.id:
+        return False
+    return bot_top.position > member_top.position
 
 
 def channel_is_usable(channel, guild) -> bool:
@@ -66,6 +76,9 @@ class KickSweeper:
         if not self._is_connected():
             logger.info("guild %s: gateway disconnected, kicks paused", guild.id)
             return
+        if guild.me is None:
+            logger.warning("guild %s: bot guild member unavailable, skipping guild", guild.id)
+            return
         if not guild.me.guild_permissions.kick_members:
             logger.warning("guild %s: bot lacks Kick Members, skipping guild", guild.id)
             return
@@ -81,28 +94,38 @@ class KickSweeper:
         # Members are visited in a deterministic order; discord.py paces the
         # sequential HTTP calls below.
         for member in sorted(guild.members, key=lambda member: member.id):
-            if not await self._consider_member(guild, channel, member):
+            if not await self._consider_member(guild, member):
                 break
 
-    async def _consider_member(self, guild, channel, member) -> bool:
+    async def _consider_member(self, guild, member) -> bool:
         """Kick one member when eligible; False pauses the rest of this sweep."""
         if member.bot or is_exempt(member, guild):
             return True
+        if guild.me is None:
+            logger.warning("guild %s: bot guild member unavailable, kicks paused", guild.id)
+            return False
         if not can_kick(guild.me, member):
             return True
         now = self._now()
-        self._store.ensure_membership(guild.id, member.id, member.joined_at or now)
+        # A member whose join time is unknown gets no invented membership row;
+        # the conservative session floor covers it instead.
+        self._store.ensure_membership(guild.id, member.id, member.joined_at)
         if not self._store.is_kick_candidate(guild.id, member.id, now):
             return True
 
-        # Recheck configuration, connection, membership, roles and activity
-        # close to the kick itself.
+        # Recheck configuration, connection, guild availability, membership,
+        # roles and activity close to the kick, and resolve the notification
+        # channel from the fresh config so a changed configuration is never
+        # paired with the channel captured at sweep start.
         fresh_config = self._store.get_guild_config(guild.id)
         if fresh_config is None:
             return True
         if not self._is_connected():
             logger.info("guild %s: gateway disconnected, kicks paused", guild.id)
             return True
+        if guild.me is None:
+            logger.warning("guild %s: bot guild member unavailable, kicks paused", guild.id)
+            return False
         fresh_member = guild.get_member(member.id)
         if fresh_member is None:
             return True
@@ -110,6 +133,14 @@ class KickSweeper:
             return True
         if not self._store.is_kick_candidate(guild.id, fresh_member.id, self._now()):
             return True
+        channel = guild.get_channel(fresh_config.notification_channel_id)
+        if not channel_is_usable(channel, guild):
+            logger.warning(
+                "guild %s: notification channel %s unusable at kick time, kicks paused",
+                guild.id,
+                fresh_config.notification_channel_id,
+            )
+            return False
 
         try:
             await fresh_member.kick(
