@@ -2,7 +2,6 @@
 
 import asyncio
 from datetime import datetime, timedelta, timezone
-from types import SimpleNamespace
 
 from autokick.sweep import KickSweeper
 from autokick.state import StateStore
@@ -29,8 +28,21 @@ class FakePermissions:
 
 
 class FakeRole:
-    def __init__(self, **perms):
+    """Role stand-in: permissions drive exemptions, and the hierarchy
+    comparison mirrors discord.py's Role, where positions decide and distinct
+    roles at a tied position are ordered by snowflake id."""
+
+    def __init__(self, role_id=0, position=0, **perms):
+        self.id = role_id
+        self.position = position
         self.permissions = FakePermissions(**perms)
+
+    def __lt__(self, other):
+        if self.position < other.position:
+            return True
+        if self.position == other.position:
+            return self.id > other.id
+        return False
 
 
 class FakeMember:
@@ -39,9 +51,9 @@ class FakeMember:
         self.id = member_id
         self.bot = bot
         self.roles = list(roles)
-        self.top_role = SimpleNamespace(
-            id=top_role_id if top_role_id is not None else 10_000 + member_id,
-            position=top_position,
+        self.top_role = FakeRole(
+            top_role_id if top_role_id is not None else 10_000 + member_id,
+            top_position,
         )
         self.joined_at = joined_at
         self.guild = None
@@ -57,7 +69,7 @@ class FakeMember:
 class FakeMe:
     def __init__(self, *, kick_members=True, top_position=100, top_role_id=BOT_ROLE_ID):
         self.guild_permissions = FakePermissions(kick_members=kick_members)
-        self.top_role = SimpleNamespace(id=top_role_id, position=top_position)
+        self.top_role = FakeRole(top_role_id, top_position)
 
 
 class FakeChannel:
@@ -95,6 +107,7 @@ class FakeGuild:
         self.channels = list(channels)
         self.me = FakeMe() if me is MISSING else me
         self.missing_members = missing_members
+        self.unavailable = False
         for member in self.members:
             member.guild = self
 
@@ -186,6 +199,8 @@ def test_guild_owner_is_exempt_even_without_a_role():
 def test_member_at_or_above_bot_role_is_not_kicked():
     events = []
     members = [
+        # Tied position but a smaller snowflake id, which ranks above the
+        # bot's role; member 2 sits at a strictly higher position.
         FakeMember(1, events, top_position=100),
         FakeMember(2, events, top_position=101),
     ]
@@ -202,12 +217,16 @@ def test_member_sharing_the_bot_top_role_is_not_kicked():
     assert events == []
 
 
-def test_tied_role_position_with_a_different_role_is_not_kicked():
+def test_tied_role_position_is_ordered_by_snowflake_id():
     events = []
+    # Tied with the bot's top role position, but a larger snowflake id: the
+    # library orders distinct tied roles by id, so this member ranks below
+    # the bot and is kicked.
     members = [FakeMember(1, events, top_position=100, top_role_id=31_000)]
     _, guild, sweeper = make_world(events, members=members, channels=[FakeChannel(events)])
     run_sweep(sweeper, guild)
-    assert events == []
+    assert kinds(events) == ["kick", "send"]
+    assert events[0][1] == 1
 
 
 def test_bot_missing_kick_permission_skips_guild():
@@ -223,6 +242,15 @@ def test_unavailable_guild_me_skips_guild():
     events = []
     _, guild, sweeper = make_world(events, members=[FakeMember(1, events)],
                                    channels=[FakeChannel(events)], me=None)
+    run_sweep(sweeper, guild)
+    assert events == []
+
+
+def test_unavailable_guild_yields_no_kick_even_when_connected():
+    events = []
+    _, guild, sweeper = make_world(events, members=[FakeMember(1, events)],
+                                   channels=[FakeChannel(events)], connected=True)
+    guild.unavailable = True
     run_sweep(sweeper, guild)
     assert events == []
 

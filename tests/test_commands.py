@@ -223,7 +223,11 @@ def test_show_splits_into_a_second_response_at_the_cap(monkeypatch):
     assert long_text not in summary
     followup_kind, followup_content, followup_ephemeral = interaction.followups[0]
     assert followup_kind == "followup" and followup_ephemeral is True
-    assert followup_content == f"Notification text: {long_text}"
+    # The followup carries the configured text verbatim; a label here would
+    # push an allowed 2,000-character text past the cap.
+    assert followup_content == long_text
+    assert len(summary) <= MAX_MESSAGE_LENGTH
+    assert len(followup_content) <= MAX_MESSAGE_LENGTH
 
 
 def test_show_without_configuration(monkeypatch):

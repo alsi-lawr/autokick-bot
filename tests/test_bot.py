@@ -106,12 +106,29 @@ class FakeChannel:
         self.events.append(("send", content))
 
 
+class FakeRole:
+    """Stand-in mirroring discord.py's Role hierarchy comparison: positions
+    decide the order and distinct roles at a tied position are ordered by
+    snowflake id."""
+
+    def __init__(self, role_id, position=0):
+        self.id = role_id
+        self.position = position
+
+    def __lt__(self, other):
+        if self.position < other.position:
+            return True
+        if self.position == other.position:
+            return self.id > other.id
+        return False
+
+
 class FakeMember:
     def __init__(self, member_id, events, joined_at):
         self.id = member_id
         self.bot = False
         self.roles = []
-        self.top_role = SimpleNamespace(id=10_000 + member_id, position=0)
+        self.top_role = FakeRole(10_000 + member_id)
         self.joined_at = joined_at
         self.guild = None
         self.events = events
@@ -125,10 +142,11 @@ def fake_guild(events, member_id):
     guild = SimpleNamespace(
         id=1,
         owner_id=999,
+        unavailable=False,
         members=[member],
         me=SimpleNamespace(
             guild_permissions=FakePermissions(kick_members=True),
-            top_role=SimpleNamespace(id=20_000, position=100),
+            top_role=FakeRole(20_000, 100),
         ),
         get_channel=lambda channel_id: channel if channel_id == channel.id else None,
         get_member=lambda member_id_: member if member_id_ == member.id else None,
@@ -168,15 +186,19 @@ def test_sweep_predicate_gates_the_actual_sweep(monkeypatch):
     assert [event[0] for event in resumed_events] == ["kick", "send"]
 
 
-def test_message_hook_records_activity_at_observation_time(monkeypatch):
+def test_message_hook_records_activity_at_message_creation_time(monkeypatch):
     bot, _ = make_bot(monkeypatch)
+    # A delayed delivery: the message was created before the bot's observation
+    # moment, and its creation time is the recorded activity timestamp.
+    created_at = T0 - 2 * DAY
     message = SimpleNamespace(
         guild=SimpleNamespace(id=1),
         author=SimpleNamespace(id=7, bot=False),
         webhook_id=None,
+        created_at=created_at,
     )
     run(bot.on_message(message))
-    assert bot.store.get_last_activity(1, 7) == T0
+    assert bot.store.get_last_activity(1, 7) == created_at
 
 
 def test_ignored_messages_record_nothing(monkeypatch):

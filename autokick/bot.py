@@ -106,9 +106,11 @@ class AutoKickBot(discord.Client):
 
     async def on_ready(self) -> None:
         # A fresh gateway session was established (including at startup), so
-        # everyone gets the grace period measured from this reconnection.
-        self._gateway_connected = True
+        # everyone gets the grace period measured from this reconnection. The
+        # floor is committed before the predicate flips so a sweep never sees
+        # a connected gateway without a session floor.
         self.store.begin_gateway_session(utc_now(), resumed=False)
+        self._gateway_connected = True
 
     async def on_resumed(self) -> None:
         # The reconnect resumed the previous session; keep the existing floor.
@@ -124,7 +126,10 @@ class AutoKickBot(discord.Client):
         target = message_activity(message)
         if target is None:
             return
-        self.store.record_activity(target[0], target[1], utc_now())
+        # Activity is recorded at the message's creation time; the
+        # observation time would let a delayed delivery push a member's
+        # activity forward.
+        self.store.record_activity(target[0], target[1], message.created_at)
 
     async def on_raw_reaction_add(self, payload: discord.RawReactionActionEvent) -> None:
         target = reaction_activity(payload)
@@ -251,9 +256,10 @@ def _register_commands(bot: AutoKickBot) -> None:
             )
             return
         # The configured text alone can reach the character cap, so the second
-        # part gets its own ephemeral response.
+        # part gets its own ephemeral response. It is sent verbatim: the label
+        # would push an allowed 2,000-character text past the cap.
         await interaction.response.send_message(summary, ephemeral=True)
-        await interaction.followup.send(notification, ephemeral=True)
+        await interaction.followup.send(config.notification_text, ephemeral=True)
 
     @group.command(name="disable", description="Stop enforcing autokick for this guild.")
     async def autokick_disable(interaction: discord.Interaction) -> None:

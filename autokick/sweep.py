@@ -35,15 +35,11 @@ def is_exempt(member, guild) -> bool:
 def can_kick(bot_member, member) -> bool:
     """True when the bot outranks the member in the role hierarchy.
 
-    The library Role objects are compared as well as their positions: roles
-    sitting at tied positions must not kick each other and a top role never
-    kicks its own holder.
+    discord.py's Role comparison is used directly: positions decide the
+    order and distinct roles at a tied position are ordered by snowflake id,
+    so a top role never kicks its own holder.
     """
-    bot_top = bot_member.top_role
-    member_top = member.top_role
-    if bot_top.id == member_top.id:
-        return False
-    return bot_top.position > member_top.position
+    return bot_member.top_role > member.top_role
 
 
 def channel_is_usable(channel, guild) -> bool:
@@ -70,6 +66,9 @@ class KickSweeper:
             await self._sweep_guild(guild)
 
     async def _sweep_guild(self, guild) -> None:
+        if guild.unavailable:
+            logger.info("guild %s: guild unavailable, skipping guild", guild.id)
+            return
         config = self._store.get_guild_config(guild.id)
         if config is None:
             return
